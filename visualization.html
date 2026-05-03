@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Golf Rival — Match Analytics</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.8.5/d3.min.js"></script>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@300;400;500&family=Syne:wght@400;600;700;800&display=swap');
+
+  :root {
+    --bg: #0a0e14;
+    --surface: #111720;
+    --border: #1e2d40;
+    --text: #c8d8e8;
+    --muted: #4a6070;
+    --accent: #00e5a0;
+
+    --lake:        #38bdf8;
+    --cobblestone: #fb923c;
+    --inferno:     #f43f5e;
+    --desert:      #facc15;
+    --forest:      #4ade80;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'DM Mono', monospace;
+    min-height: 100vh;
+    padding: 2rem;
+    overflow-x: hidden;
+  }
+
+  /* grain overlay */
+  body::before {
+    content: '';
+    position: fixed;
+    inset: 0;
+    background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noise'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noise)' opacity='0.04'/%3E%3C/svg%3E");
+    pointer-events: none;
+    z-index: 999;
+  }
+
+  header {
+    display: flex;
+    align-items: baseline;
+    gap: 1.5rem;
+    margin-bottom: 2.5rem;
+    padding-bottom: 1.2rem;
+    border-bottom: 1px solid var(--border);
+  }
+
+  h1 {
+    font-family: 'Syne', sans-serif;
+    font-weight: 800;
+    font-size: clamp(1.6rem, 4vw, 2.8rem);
+    letter-spacing: -0.03em;
+    color: #fff;
+  }
+
+  h1 span { color: var(--accent); }
+
+  .subtitle {
+    font-size: 0.75rem;
+    color: var(--muted);
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+  }
+
+  .chart-container {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 2rem 1.5rem 1.5rem;
+    position: relative;
+    max-width: 960px;
+  }
+
+  .chart-title {
+    font-family: 'Syne', sans-serif;
+    font-size: 0.9rem;
+    font-weight: 600;
+    color: var(--muted);
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    margin-bottom: 1.5rem;
+  }
+
+  svg text { font-family: 'DM Mono', monospace; }
+
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1rem 2rem;
+    margin-top: 1.5rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--border);
+  }
+
+  .legend-item {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.72rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted);
+    cursor: pointer;
+    transition: color 0.2s;
+  }
+  .legend-item:hover { color: var(--text); }
+
+  .legend-dot {
+    width: 10px; height: 10px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+
+  .tooltip {
+    position: fixed;
+    background: #0f1923ee;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    padding: 0.6rem 0.9rem;
+    font-size: 0.72rem;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.15s;
+    z-index: 100;
+    white-space: nowrap;
+  }
+
+  .tooltip strong {
+    font-family: 'Syne', sans-serif;
+    font-weight: 700;
+    display: block;
+    margin-bottom: 0.3rem;
+    color: #fff;
+  }
+
+  .tooltip-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 1.5rem;
+    line-height: 1.7;
+  }
+  .tooltip-val { color: var(--accent); }
+
+  /* line animation */
+  .map-line {
+    stroke-dasharray: 2000;
+    stroke-dashoffset: 2000;
+    animation: drawLine 1.2s ease forwards;
+  }
+
+  @keyframes drawLine {
+    to { stroke-dashoffset: 0; }
+  }
+
+  .dot { transition: r 0.15s, opacity 0.15s; }
+  .dot:hover { r: 6; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Golf Rival <span>//</span> Match Analytics</h1>
+  <p class="subtitle">Nordeus · Job Fair 2026</p>
+</header>
+
+<div class="chart-container">
+  <p class="chart-title">▸ Match Count by Map — Last 7 Days</p>
+  <div id="chart"></div>
+  <div class="legend" id="legend"></div>
+</div>
+
+<div class="tooltip" id="tooltip"></div>
+
+<script>
+// ─── Data (from golf.db query) ───────────────────────────────────────────────
+const RAW = [
+  { map: "Cobblestone", date: "2026-04-03", cnt: 1  },
+  { map: "Desert",      date: "2026-04-03", cnt: 1  },
+  { map: "Forest",      date: "2026-04-03", cnt: 1  },
+  { map: "Inferno",     date: "2026-04-03", cnt: 1  },
+  { map: "Cobblestone", date: "2026-04-04", cnt: 8  },
+  { map: "Desert",      date: "2026-04-04", cnt: 9  },
+  { map: "Forest",      date: "2026-04-04", cnt: 10 },
+  { map: "Inferno",     date: "2026-04-04", cnt: 6  },
+  { map: "Lake",        date: "2026-04-04", cnt: 3  },
+  { map: "Cobblestone", date: "2026-04-05", cnt: 10 },
+  { map: "Desert",      date: "2026-04-05", cnt: 15 },
+  { map: "Forest",      date: "2026-04-05", cnt: 16 },
+  { map: "Inferno",     date: "2026-04-05", cnt: 14 },
+  { map: "Lake",        date: "2026-04-05", cnt: 17 },
+  { map: "Cobblestone", date: "2026-04-06", cnt: 17 },
+  { map: "Desert",      date: "2026-04-06", cnt: 12 },
+  { map: "Forest",      date: "2026-04-06", cnt: 22 },
+  { map: "Inferno",     date: "2026-04-06", cnt: 31 },
+  { map: "Lake",        date: "2026-04-06", cnt: 16 },
+  { map: "Cobblestone", date: "2026-04-07", cnt: 2  },
+  { map: "Desert",      date: "2026-04-07", cnt: 1  },
+  { map: "Forest",      date: "2026-04-07", cnt: 3  },
+  { map: "Inferno",     date: "2026-04-07", cnt: 2  },
+  { map: "Lake",        date: "2026-04-07", cnt: 1  },
+];
+
+const COLORS = {
+  Lake:        getComputedStyle(document.documentElement).getPropertyValue('--lake').trim(),
+  Cobblestone: getComputedStyle(document.documentElement).getPropertyValue('--cobblestone').trim(),
+  Inferno:     getComputedStyle(document.documentElement).getPropertyValue('--inferno').trim(),
+  Desert:      getComputedStyle(document.documentElement).getPropertyValue('--desert').trim(),
+  Forest:      getComputedStyle(document.documentElement).getPropertyValue('--forest').trim(),
+};
+
+// ─── Build chart ─────────────────────────────────────────────────────────────
+const parseDate = d3.timeParse("%Y-%m-%d");
+const formatDate = d3.timeFormat("%b %d");
+
+const maps = [...new Set(RAW.map(d => d.map))];
+const allDates = [...new Set(RAW.map(d => d.date))].sort();
+const dates = allDates.map(parseDate);
+
+// fill gaps: ensure every map has a value for every date
+const lookup = {};
+RAW.forEach(d => { lookup[`${d.map}|${d.date}`] = d.cnt; });
+
+const series = maps.map(map => ({
+  map,
+  values: allDates.map(date => ({
+    date: parseDate(date),
+    cnt: lookup[`${map}|${date}`] ?? 0,
+  })),
+}));
+
+// ─── SVG setup ───────────────────────────────────────────────────────────────
+const W = document.querySelector('.chart-container').clientWidth - 48;
+const H = 320;
+const margin = { top: 20, right: 20, bottom: 40, left: 44 };
+const iw = W - margin.left - margin.right;
+const ih = H - margin.top - margin.bottom;
+
+const svg = d3.select('#chart')
+  .append('svg')
+  .attr('width', W)
+  .attr('height', H);
+
+const g = svg.append('g')
+  .attr('transform', `translate(${margin.left},${margin.top})`);
+
+// ─── Scales ───────────────────────────────────────────────────────────────────
+const xScale = d3.scaleTime()
+  .domain(d3.extent(dates))
+  .range([0, iw]);
+
+const maxCnt = d3.max(RAW, d => d.cnt);
+const yScale = d3.scaleLinear()
+  .domain([0, maxCnt + 4])
+  .range([ih, 0]);
+
+// ─── Grid ─────────────────────────────────────────────────────────────────────
+g.append('g')
+  .attr('class', 'grid')
+  .call(
+    d3.axisLeft(yScale)
+      .ticks(5)
+      .tickSize(-iw)
+      .tickFormat('')
+  )
+  .call(gg => {
+    gg.select('.domain').remove();
+    gg.selectAll('line')
+      .attr('stroke', '#1e2d40')
+      .attr('stroke-dasharray', '4,3');
+  });
+
+// ─── Axes ─────────────────────────────────────────────────────────────────────
+g.append('g')
+  .attr('transform', `translate(0,${ih})`)
+  .call(
+    d3.axisBottom(xScale)
+      .ticks(allDates.length)
+      .tickFormat(formatDate)
+  )
+  .call(gg => {
+    gg.select('.domain').attr('stroke', '#1e2d40');
+    gg.selectAll('line').attr('stroke', '#1e2d40');
+    gg.selectAll('text')
+      .attr('fill', '#4a6070')
+      .attr('font-size', '11px')
+      .attr('letter-spacing', '0.05em');
+  });
+
+g.append('g')
+  .call(d3.axisLeft(yScale).ticks(5))
+  .call(gg => {
+    gg.select('.domain').remove();
+    gg.selectAll('line').remove();
+    gg.selectAll('text')
+      .attr('fill', '#4a6070')
+      .attr('font-size', '11px');
+  });
+
+// ─── Lines & dots ─────────────────────────────────────────────────────────────
+const lineGen = d3.line()
+  .x(d => xScale(d.date))
+  .y(d => yScale(d.cnt))
+  .curve(d3.curveCatmullRom.alpha(0.5));
+
+const tooltip = document.getElementById('tooltip');
+
+const visibleMaps = new Set(maps);
+
+function render() {
+  g.selectAll('.map-group').remove();
+
+  series.forEach((s, i) => {
+    if (!visibleMaps.has(s.map)) return;
+    const color = COLORS[s.map] || '#888';
+    const delay = i * 0.12;
+
+    const grp = g.append('g').attr('class', 'map-group');
+
+    // area fill
+    const areaGen = d3.area()
+      .x(d => xScale(d.date))
+      .y0(ih)
+      .y1(d => yScale(d.cnt))
+      .curve(d3.curveCatmullRom.alpha(0.5));
+
+    grp.append('path')
+      .datum(s.values)
+      .attr('fill', color)
+      .attr('fill-opacity', 0.05)
+      .attr('d', areaGen);
+
+    // line
+    grp.append('path')
+      .datum(s.values)
+      .attr('fill', 'none')
+      .attr('stroke', color)
+      .attr('stroke-width', 2.5)
+      .attr('class', 'map-line')
+      .style('animation-delay', `${delay}s`)
+      .attr('d', lineGen);
+
+    // dots
+    grp.selectAll('.dot')
+      .data(s.values)
+      .enter()
+      .append('circle')
+      .attr('class', 'dot')
+      .attr('cx', d => xScale(d.date))
+      .attr('cy', d => yScale(d.cnt))
+      .attr('r', 4)
+      .attr('fill', color)
+      .attr('stroke', '#0a0e14')
+      .attr('stroke-width', 2)
+      .on('mousemove', function(event, d) {
+        const rows = series
+          .filter(ss => visibleMaps.has(ss.map))
+          .map(ss => {
+            const v = ss.values.find(v => +v.date === +d.date);
+            return `<div class="tooltip-row">
+              <span style="color:${COLORS[ss.map]}">${ss.map}</span>
+              <span class="tooltip-val">${v ? v.cnt : 0} matches</span>
+            </div>`;
+          }).join('');
+
+        tooltip.innerHTML = `<strong>${formatDate(d.date)}</strong>${rows}`;
+        tooltip.style.opacity = '1';
+        tooltip.style.left = (event.clientX + 16) + 'px';
+        tooltip.style.top  = (event.clientY - 12) + 'px';
+      })
+      .on('mouseleave', () => { tooltip.style.opacity = '0'; });
+  });
+}
+
+// ─── Legend ───────────────────────────────────────────────────────────────────
+const legend = document.getElementById('legend');
+maps.forEach(map => {
+  const item = document.createElement('div');
+  item.className = 'legend-item';
+  item.innerHTML = `<div class="legend-dot" style="background:${COLORS[map]}"></div>${map}`;
+  item.addEventListener('click', () => {
+    if (visibleMaps.has(map)) {
+      if (visibleMaps.size === 1) return; // keep at least 1
+      visibleMaps.delete(map);
+      item.style.opacity = '0.35';
+    } else {
+      visibleMaps.add(map);
+      item.style.opacity = '1';
+    }
+    render();
+  });
+  legend.appendChild(item);
+});
+
+render();
+</script>
+</body>
+</html>
